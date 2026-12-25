@@ -45,3 +45,25 @@
 
 - **How it was fixed:**
   Separated `manager` from `admin` in `server/lib/access.js` so `manager` returns `{ where: 'leads.team = ?', params: [user.team] }`. Added a regression test in `test/access.test.js` verifying a sales manager only sees `sales` leads.
+
+## 5. After the latest database migration, notes on every lead show up empty
+
+- **How it was found:**
+  Inspected `server/migrations/003_notes_content.sql` and `GET /api/leads/:id` in `server/app.js`.
+
+- **What caused it:**
+  `003_notes_content.sql` added the `content` column and then ran `UPDATE notes SET content = body WHERE content IS NOT NULL;`. Because `content` is `NULL` on all existing rows immediately after `ALTER TABLE`, the `WHERE content IS NOT NULL` condition matched 0 rows, leaving `content` as `NULL` while `GET /api/leads/:id` reads `notes.content AS text`.
+
+- **How it was fixed:**
+  Added a new migration `server/migrations/004_backfill_notes_content.sql` (without editing `003_notes_content.sql`, which has already run in production) to run `UPDATE notes SET content = body WHERE content IS NULL AND body IS NOT NULL;`. Added a regression test in `test/notes-migration.test.js`.
+
+## 6. Duplicate thank-you messages and duplicate leads on double-submit
+
+- **How it was found:**
+  Inspected `POST /api/leads` in `server/app.js` and saw `submission_id` was stored on `leads` without any uniqueness check, and `await mailer.send(...)` was called before `INSERT INTO leads`.
+
+- **What caused it:**
+  When a user on a slow connection taps Send twice, two `POST /api/leads` requests arrive with the same `submission_id`. Because `mailer.send` ran first and `submission_id` was not enforced as unique, both requests sent a thank-you email and inserted a lead.
+
+- **How it was fixed:**
+  Added `server/migrations/005_unique_submission_id.sql` to create a partial unique index on `leads(submission_id)` where `submission_id IS NOT NULL`. Updated `POST /api/leads` in `server/app.js` to insert the lead before sending the email and return `200` with the existing lead's `id` if `submission_id` already exists. Added a regression test in `test/idempotency.test.js`.
